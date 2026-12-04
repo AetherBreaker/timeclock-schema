@@ -2,7 +2,7 @@
 
 # Standard library imports
 import base64
-from datetime import date, time
+from datetime import date, time, timedelta
 from decimal import Decimal
 from typing import Annotated, Any, Final, Self
 from uuid import UUID
@@ -28,6 +28,7 @@ from timeclock_schema.enums import (
   EmployeeRole,
   Finger,
   FingerprintChangeAction,
+  OvertimeEmailKind,
   PunchKind,
   RuleAction,
   ScanOutcome,
@@ -65,6 +66,9 @@ class Employee(TimeclockModel):
   email: Annotated[str, StringConstraints(pattern=EMAIL_PATTERN)] | None = None
   fingerprint_exempt: bool = False
   """Logs in by PIN alone: no fingerprint step and no override (§6.4)."""
+  overtime_emails_to_employee: bool = True
+  overtime_emails_to_managers: bool = True
+  """Whether the overtime hours emails go to the employee and to their group's managers; a clock's named SELECT doesn't read them."""
   updated_at: UtcDatetime
 
   @property
@@ -299,6 +303,8 @@ class Settings(TimeclockModel):
   """How far past `lunch_expected_minutes` a lunch may run before the shift corrections page flags it as long."""
   weekly_hours_alert: Annotated[Decimal, Field(gt=0, max_digits=6, decimal_places=2)] = Decimal(40)
   """The weekly hours alert's limit in hours, worked plus paid breaks (§6.11); it never restricts anyone."""
+  overtime_warning_minutes: Annotated[int, Field(gt=0)] = 30
+  """How long before `weekly_hours_alert`'s limit the overtime warning email goes out; less than the limit."""
   save_scan_images: bool = True
   """Whether the clocks store each scan's image in `fingerprint_scans`."""
   fingerprint_match_margin: Annotated[int, Field(ge=0)] = 20
@@ -322,6 +328,12 @@ class Settings(TimeclockModel):
   def _check_detail_points(self) -> Self:
     if self.registration_max_detail_points < self.registration_min_detail_points:
       raise ValueError("registration_max_detail_points must be at least registration_min_detail_points")
+    return self
+
+  @model_validator(mode="after")
+  def _check_warning_lead(self) -> Self:
+    if self.overtime_warning_minutes >= self.weekly_hours_alert * 60:
+      raise ValueError("overtime_warning_minutes must be less than weekly_hours_alert in minutes")
     return self
 
 
@@ -371,3 +383,38 @@ class ReportSchedule(TimeclockModel):
 
   report: str
   cron: str
+
+
+class GroupManagerEmail(TimeclockModel):
+  """`backend.group_manager_emails` row: an address a group's overtime emails copy its managers on. Only production's rows are read."""
+
+  group_name: str
+  email: Annotated[str, StringConstraints(pattern=EMAIL_PATTERN)]
+
+
+class OvertimeEmail(TimeclockModel):
+  """`backend.overtime_emails` row: one overtime hours email; `week_of` is the week's local Monday.
+
+  A warning holds only `warning_line`, a reached email both lines, a reset neither and the kinds it `resets`.
+  """
+
+  id: int
+  employee_id: int
+  week_of: date
+  kind: OvertimeEmailKind
+  warning_line: timedelta | None = None
+  reached_line: timedelta | None = None
+  resets: tuple[OvertimeEmailKind, ...] | None = None
+  total: timedelta
+  subject: str
+  body: str
+  created_at: UtcDatetime
+
+
+class OvertimeEmailCopy(TimeclockModel):
+  """`backend.overtime_email_copies` row: one address an email went to; `sent_at` or `error` once tried, never both."""
+
+  email_id: int
+  address: str
+  sent_at: UtcDatetime | None = None
+  error: str | None = None
