@@ -27,7 +27,7 @@ from psycopg.rows import dict_row
 from pydantic import StringConstraints, TypeAdapter, ValidationError
 
 # First party imports
-from timeclock_schema.enums import Finger, ScanResult
+from timeclock_schema.enums import Finger, OvertimeEmailKind, ScanResult
 from timeclock_schema.migrations import load_migrations
 from timeclock_schema.models import (
   EMAIL_PATTERN,
@@ -42,6 +42,9 @@ from timeclock_schema.models import (
   FingerprintBypass,
   FingerprintChange,
   Group,
+  GroupManagerEmail,
+  OvertimeEmail,
+  OvertimeEmailCopy,
   Punch,
   PunchCorrection,
   ReportRecipient,
@@ -1023,6 +1026,14 @@ def test_every_table_loads_into_its_model(fresh_db: str, make_editor: Callable[.
       "INSERT INTO backend.report_sends (report, week_start, recipients) VALUES ('payroll_report', '2026-11-02', %s)",
       (["jacob.ogden@sweetfiretobacco.com"],),
     )
+    c.execute("INSERT INTO backend.group_manager_emails VALUES ('night', 'boss@example.com')")
+    row = c.execute(
+      "INSERT INTO backend.overtime_emails (employee_id, week_of, kind, warning_line, reached_line, total, subject, body)"
+      " VALUES (%s, '2026-11-02', 'reached', '39:30', '40:00', '40:05', 's', 'b') RETURNING id",
+      (employee_id,),
+    ).fetchone()
+    assert row is not None
+    c.execute("INSERT INTO backend.overtime_email_copies (email_id, address) VALUES (%s, 'ann@example.com')", (row[0],))
     tables: list[tuple[LiteralString, type[TimeclockModel]]] = [
       ("groups", Group),
       ("employees", Employee),
@@ -1042,6 +1053,9 @@ def test_every_table_loads_into_its_model(fresh_db: str, make_editor: Callable[.
       ("backend.report_recipients", ReportRecipient),
       ("backend.report_sends", ReportSend),
       ("backend.report_schedules", ReportSchedule),
+      ("backend.group_manager_emails", GroupManagerEmail),
+      ("backend.overtime_emails", OvertimeEmail),
+      ("backend.overtime_email_copies", OvertimeEmailCopy),
     ]
     with c.cursor(row_factory=dict_row) as cur:
       loaded = {table: [model.model_validate(row) for row in cur.execute(f"SELECT * FROM {table}")] for table, model in tables}
@@ -1064,7 +1078,13 @@ def test_every_table_loads_into_its_model(fresh_db: str, make_editor: Callable[.
     "backend.report_recipients": 1,  # the migration's seed
     "backend.report_sends": 1,
     "backend.report_schedules": 1,  # the migration's seed
+    "backend.group_manager_emails": 1,
+    "backend.overtime_emails": 1,
+    "backend.overtime_email_copies": 1,
   }
+  email = loaded["backend.overtime_emails"][0]
+  assert isinstance(email, OvertimeEmail)
+  assert (email.kind, email.reached_line) == (OvertimeEmailKind.REACHED, timedelta(hours=40))
   assert loaded["config.business_hours"][0] == BusinessHours(id=1, weekday=7, opens=time(9), closes=time(23, 59, 59))
   assert loaded["rules"][0].model_dump()["params"] == {"n": 1}
   assert loaded["fingerprints"][0].model_dump()["template"].get_secret_value() == b"tmpl"
@@ -1211,6 +1231,9 @@ def test_clock_login_cannot_reach_the_backend_schema(fresh_db: str, clock_login:
       "SELECT * FROM backend.report_recipients",
       "SELECT * FROM backend.report_sends",
       "SELECT * FROM backend.report_schedules",
+      "SELECT * FROM backend.group_manager_emails",
+      "SELECT * FROM backend.overtime_emails",
+      "SELECT * FROM backend.overtime_email_copies",
     ]
     for statement in statements:
       with pytest.raises(errors.InsufficientPrivilege):
@@ -1809,7 +1832,7 @@ def test_clocks_and_owner_still_stamp_their_own_logins(fresh_db: str, clock_logi
     )
 
 
-_OWN_SETTINGS = "you can't change your own role, group, fingerprint exemption or active status"
+_OWN_SETTINGS = "you can't change your own role, group, fingerprint exemption, active status or overtime emails"
 
 
 def test_employee_update_logs_each_changed_field(fresh_db: str, web_login: str, make_editor: Callable[..., str]):
@@ -2059,3 +2082,97 @@ def test_badges_can_read_who_added_an_employee(fresh_db: str, web_login: str, ma
     employee_id = _add_employee(admin)
   with _as_badge(web_login, make_editor(None)) as c:
     assert c.execute("SELECT id, db_login FROM employees").fetchall() == [(employee_id, conninfo_to_dict(fresh_db)["user"])]
+
+
+def test_overtime_warning_minutes_default_and_checks(fresh_db: str):
+  with psycopg.connect(fresh_db, autocommit=True) as c:
+    assert c.execute("SELECT overtime_warning_minutes FROM config.settings").fetchone() == (30,)
+    for statement in ("= 0", "= 2400"):  # 2400 minutes is the whole 40 hours
+      with pytest.raises(errors.CheckViolation):
+        c.execute(f"UPDATE config.settings SET overtime_warning_minutes {statement}")
+    c.execute("UPDATE config.settings SET overtime_warning_minutes = 2399")
+    with pytest.raises(errors.CheckViolation):
+      c.execute("UPDATE config.settings SET weekly_hours_alert = 39.5")
+
+
+def test_employee_overtime_switches_default_on(fresh_db: str):
+  with psycopg.connect(fresh_db, autocommit=True) as c:
+    employee_id = _add_employee(c)
+    assert c.execute(
+      "SELECT overtime_emails_to_employee, overtime_emails_to_managers FROM employees WHERE id = %s", (employee_id,)
+    ).fetchone() == (True, True)
+    for column in ("overtime_emails_to_employee", "overtime_emails_to_managers"):
+      with pytest.raises(errors.NotNullViolation):
+        c.execute(f"UPDATE employees SET {column} = NULL WHERE id = %s", (employee_id,))
+
+
+def test_editor_cannot_change_own_overtime_switches(fresh_db: str, web_login: str, make_editor: Callable[..., str]):
+  with psycopg.connect(fresh_db, autocommit=True) as admin:
+    own_id = _add_employee(admin)
+    other_id = _add_employee(admin, "Bob", "34")
+  with _as_badge(web_login, make_editor(own_id)) as c:
+    for column in ("overtime_emails_to_employee", "overtime_emails_to_managers"):
+      with pytest.raises(errors.InsufficientPrivilege, match="overtime emails"), c.transaction():
+        c.execute(f"UPDATE employees SET {column} = false WHERE id = %s", (own_id,))
+    with c.transaction():
+      c.execute(
+        "UPDATE employees SET overtime_emails_to_employee = false, overtime_emails_to_managers = false WHERE id = %s", (other_id,)
+      )
+      assert c.execute(
+        "SELECT overtime_emails_to_employee, overtime_emails_to_managers FROM employees WHERE id = %s", (other_id,)
+      ).fetchone() == (False, False)
+  with psycopg.connect(fresh_db) as admin:
+    assert admin.execute("SELECT employee_id, field, new_value FROM employee_changes ORDER BY field").fetchall() == [
+      (other_id, "overtime_emails_to_employee", "false"),
+      (other_id, "overtime_emails_to_managers", "false"),
+    ]
+
+
+def test_group_manager_emails_checks(fresh_db: str):
+  with psycopg.connect(fresh_db, autocommit=True) as c:
+    for bad in ("Boss@example.com", "not-an-email"):
+      with pytest.raises(errors.CheckViolation):
+        c.execute("INSERT INTO backend.group_manager_emails VALUES ('default', %s)", (bad,))
+    with pytest.raises(errors.ForeignKeyViolation):
+      c.execute("INSERT INTO backend.group_manager_emails VALUES ('nope', 'a@example.com')")
+    c.execute("INSERT INTO backend.group_manager_emails VALUES ('default', 'a@example.com')")
+    with pytest.raises(errors.UniqueViolation):
+      c.execute("INSERT INTO backend.group_manager_emails VALUES ('default', 'a@example.com')")
+    c.execute("UPDATE groups SET name = 'Office' WHERE name = 'default'")
+    assert c.execute("SELECT group_name FROM backend.group_manager_emails").fetchall() == [("Office",)]
+    c.execute("DELETE FROM groups WHERE name = 'Office'")
+    assert c.execute("SELECT count(*) FROM backend.group_manager_emails").fetchone() == (0,)
+
+
+def test_overtime_emails_shape_checks(fresh_db: str):
+  insert = (
+    "INSERT INTO backend.overtime_emails (employee_id, week_of, kind, warning_line, reached_line, resets, total, subject, body)"
+    " VALUES (%s, '2026-11-02', %s, %s, %s, %s, '40:00', 's', 'b')"
+  )
+  with psycopg.connect(fresh_db, autocommit=True) as c:
+    employee_id = _add_employee(c)
+    bad_rows = [
+      ("warning", "39:30", "40:00", None),  # a warning has no reached line
+      ("reached", None, "40:00", None),  # a reached email has both lines
+      ("reset", "39:30", None, ["warning"]),  # a reset has no line
+      ("reset", None, None, []),
+      ("reset", None, None, None),
+      ("reset", None, None, ["late"]),
+    ]
+    for kind, warning_line, reached_line, resets in bad_rows:
+      with pytest.raises(errors.CheckViolation):
+        c.execute(insert, (employee_id, kind, warning_line, reached_line, resets))
+    c.execute(insert, (employee_id, "warning", "39:30", None, None))
+    c.execute(insert, (employee_id, "reached", "39:30", "40:00", None))
+    row = c.execute(insert + " RETURNING id", (employee_id, "reset", None, None, ["warning", "reached"])).fetchone()
+    assert row is not None
+    c.execute("INSERT INTO backend.overtime_email_copies (email_id, address, sent_at) VALUES (%s, 'a@example.com', %s)", (row[0], T))
+    with pytest.raises(errors.CheckViolation):
+      c.execute(
+        "INSERT INTO backend.overtime_email_copies (email_id, address, sent_at, error) VALUES (%s, 'b@example.com', %s, 'x')",
+        (row[0], T),
+      )
+    c.execute("DELETE FROM employees WHERE id = %s", (employee_id,))
+    assert c.execute(
+      "SELECT (SELECT count(*) FROM backend.overtime_emails), (SELECT count(*) FROM backend.overtime_email_copies)"
+    ).fetchone() == (0, 0)

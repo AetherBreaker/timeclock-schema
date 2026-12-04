@@ -320,3 +320,11 @@ def test_new_fields_default_for_older_readers():
   punch = Punch(id=uuid4(), employee_id=1, kind=PunchKind.CLOCK_IN, at=T, instance_id="1")
   correction = PunchCorrection(id=uuid4(), punch_id=punch.id, action=CorrectionAction.VOID, recorded_at=T)
   assert (punch.edit_id, correction.db_login, correction.edit_id) == (None, None, None)
+
+
+def test_settings_overtime_warning_minutes_bounds():
+  with pytest.raises(ValidationError):
+    Settings(overtime_warning_minutes=0)
+  with pytest.raises(ValidationError):
+    Settings(weekly_hours_alert=Decimal(1), overtime_warning_minutes=60)
+  Settings(weekly_hours_alert=Decimal(1), overtime_warning_minutes=59)

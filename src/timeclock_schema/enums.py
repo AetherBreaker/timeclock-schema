@@ -55,6 +55,14 @@ class EmployeeRole(StrEnum):
   ADMIN = "admin"
 
 
+class OvertimeEmailKind(StrEnum):
+  """`backend.overtime_emails.kind`: an hours email's kind; a reset withdraws earlier ones."""
+
+  WARNING = "warning"
+  REACHED = "reached"
+  RESET = "reset"
+
+
 class AutoClockOutFrequency(StrEnum):
   """`auto_clock_out_frequency`: how often the automatic clock-out runs; daily only for now."""
 
