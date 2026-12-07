@@ -2296,3 +2296,127 @@ def test_overtime_emails_shape_checks(fresh_db: str):
     assert c.execute(
       "SELECT (SELECT count(*) FROM backend.overtime_emails), (SELECT count(*) FROM backend.overtime_email_copies)"
     ).fetchone() == (0, 0)
+
+
+def _add_fingerprint(c: psycopg.Connection, employee_id: int | None = None) -> tuple[UUID, int]:
+  employee_id = employee_id if employee_id is not None else _add_employee(c)
+  fingerprint_id = uuid4()
+  c.execute(
+    "INSERT INTO fingerprints (id, employee_id, finger, template, registered_at, instance_id)"
+    " VALUES (%s, %s, 'left_index', 't', %s, '1')",
+    (fingerprint_id, employee_id, T),
+  )
+  return fingerprint_id, employee_id
+
+
+def _add_afis_print(c: psycopg.Connection, fingerprint_id: UUID, *, active: bool, source: str = "registration") -> UUID:
+  print_id = uuid4()
+  c.execute(
+    "INSERT INTO afis_prints (id, fingerprint_id, templates, source, active, built_at, instance_id)"
+    " VALUES (%s, %s, %s, %s, %s, %s, '1')",
+    (print_id, fingerprint_id, [b"t1", b"t2"], source, active, T),
+  )
+  return print_id
+
+
+def test_clock_registers_an_afis_print(fresh_db: str, clock_login: str):
+  with psycopg.connect(fresh_db, autocommit=True) as admin:
+    employee_id = _add_employee(admin)
+  with psycopg.connect(clock_login, autocommit=True) as c:
+    fingerprint_id, _ = _add_fingerprint(c, employee_id)
+    print_id = _add_afis_print(c, fingerprint_id, active=True)
+    for position in range(5):
+      c.execute(
+        "INSERT INTO afis_print_images (afis_print_id, position, image, width, height, scan_id)"
+        " VALUES (%s, %s, 'img', 384, 290, NULL) ON CONFLICT DO NOTHING",
+        (print_id, position),
+      )
+    assert c.execute("SELECT count(*) FROM afis_print_images").fetchone() == (5,)
+    assert c.execute("SELECT count(*) FROM afis_prints WHERE active").fetchone() == (1,)
+    with pytest.raises(errors.InsufficientPrivilege):
+      c.execute("SELECT image FROM afis_print_images")
+    with pytest.raises(errors.UniqueViolation):
+      _add_afis_print(c, fingerprint_id, active=True)
+
+
+def test_deleting_a_fingerprint_removes_its_afis_prints(fresh_db: str, clock_login: str):
+  with psycopg.connect(fresh_db, autocommit=True) as admin:
+    employee_id = _add_employee(admin)
+  with psycopg.connect(clock_login, autocommit=True) as c:
+    fingerprint_id, _ = _add_fingerprint(c, employee_id)
+    print_id = _add_afis_print(c, fingerprint_id, active=True)
+    c.execute(
+      "INSERT INTO afis_print_images (afis_print_id, position, image, width, height) VALUES (%s, 0, 'img', 384, 290)", (print_id,)
+    )
+    c.execute("DELETE FROM fingerprints")
+    assert c.execute("SELECT count(*) FROM afis_prints").fetchone() == (0,)
+  with psycopg.connect(fresh_db) as admin:
+    assert admin.execute("SELECT count(*) FROM afis_print_images").fetchone() == (0,)
+
+
+def test_afis_prints_notify(fresh_db: str):
+  with psycopg.connect(fresh_db, autocommit=True) as listener, psycopg.connect(fresh_db, autocommit=True) as c:
+    fingerprint_id, _ = _add_fingerprint(c)
+    listener.execute(f"LISTEN {NOTIFY_CHANNEL}")
+    print_id = _add_afis_print(c, fingerprint_id, active=True)
+    got = [Notification.model_validate_json(raw.payload) for raw in listener.notifies(timeout=5, stop_after=1)]
+  assert [(n.table, n.op, n.id) for n in got] == [("afis_prints", "INSERT", str(print_id))]
+
+
+def test_rebuild_and_undo_changes_need_no_approval(fresh_db: str):
+  with psycopg.connect(fresh_db, autocommit=True) as c:
+    employee_id = _add_employee(c)
+    insert = (
+      "INSERT INTO fingerprint_changes (id, employee_id, finger, action, at, instance_id) VALUES (%s, %s, 'left_index', %s, %s, '1')"
+    )
+    for action in ("rebuild", "undo"):
+      c.execute(insert, (uuid4(), employee_id, action, T))
+    with pytest.raises(errors.CheckViolation):
+      c.execute(insert, (uuid4(), employee_id, "replace", T))
+
+
+def test_afis_undo_cases(fresh_db: str):
+  with psycopg.connect(fresh_db, autocommit=True) as c:
+    fingerprint_id, employee_id = _add_fingerprint(c)
+    with pytest.raises(errors.RaiseException, match=str(fingerprint_id)):
+      c.execute("SELECT backend.afis_undo(%s)", (fingerprint_id,))
+
+    v1 = _add_afis_print(c, fingerprint_id, active=False)
+    v2 = _add_afis_print(c, fingerprint_id, active=True, source="scans")
+
+    def undo() -> tuple[str, set[UUID]]:
+      row = c.execute("SELECT backend.afis_undo(%s)", (fingerprint_id,)).fetchone()
+      assert row is not None
+      active = {r[0] for r in c.execute("SELECT id FROM afis_prints WHERE active").fetchall()}
+      return row[0], active
+
+    assert undo() == ("swapped", {v1})
+    assert undo() == ("swapped", {v2})
+
+    c.execute("DELETE FROM afis_prints WHERE id = %s", (v1,))
+    assert undo() == ("uncovered", set())
+    assert undo() == ("restored", {v2})
+
+    assert c.execute("SELECT count(*) FROM afis_holds WHERE fingerprint_id = %s", (fingerprint_id,)).fetchone() == (1,)
+    assert c.execute(
+      "SELECT count(*), min(employee_id), min(finger::text), min(instance_id) FROM fingerprint_changes WHERE action = 'undo'"
+    ).fetchone() == (4, employee_id, "left_index", "database")
+
+
+def test_afis_undo_is_owner_only(fresh_db: str, clock_login: str):
+  with psycopg.connect(fresh_db, autocommit=True) as admin:
+    fingerprint_id, _ = _add_fingerprint(admin)
+  with psycopg.connect(clock_login, autocommit=True) as c, pytest.raises(errors.InsufficientPrivilege):
+    c.execute("SELECT backend.afis_undo(%s)", (fingerprint_id,))
+
+
+def test_afis_refine_runs_ping(fresh_db: str):
+  with psycopg.connect(fresh_db, autocommit=True) as listener, psycopg.connect(fresh_db, autocommit=True) as c:
+    listener.execute("LISTEN afis_refine_runs")
+    row = c.execute("INSERT INTO backend.afis_refine_runs DEFAULT VALUES RETURNING id").fetchone()
+    assert row is not None
+    payloads = [n.payload for n in listener.notifies(timeout=5, stop_after=1)]
+    assert payloads == [str(row[0])]
+    assert c.execute("SELECT status, requested_by FROM backend.afis_refine_runs").fetchone() == ("pending", "owner")
+    with pytest.raises(errors.CheckViolation):
+      c.execute("INSERT INTO backend.afis_refine_runs (status) VALUES ('nope')")

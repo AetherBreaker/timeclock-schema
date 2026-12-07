@@ -22,6 +22,7 @@ from pydantic import (
 # First party imports
 from timeclock_schema.base import LocalTime, TimeclockModel, UtcDatetime
 from timeclock_schema.enums import (
+  AfisPrintSource,
   AutoClockOutFrequency,
   BypassReason,
   CorrectionAction,
@@ -103,6 +104,52 @@ class Fingerprint(TimeclockModel):
   @field_validator("template", mode="before")
   @classmethod
   def _decode_template(cls, value: object) -> object:
+    return base64.b64decode(value, validate=True) if isinstance(value, str) else value
+
+
+class AfisPrint(TimeclockModel):
+  """`afis_prints` row: one version of a fingerprint's SourceAFIS templates (a scan scores the best of them); one is active."""
+
+  id: UUID
+  fingerprint_id: UUID
+  templates: tuple[SecretBytes, ...]
+  source: AfisPrintSource
+  active: bool
+  built_at: UtcDatetime
+  instance_id: str
+  db_login: str | None = None
+
+  # Base64 in revealed JSON, as Fingerprint.template.
+  @field_serializer("templates", when_used="json")
+  def _serialize_templates(self, value: tuple[SecretBytes, ...], info: SerializationInfo) -> list[str]:
+    reveal = bool(info.context and info.context.get("reveal_secrets"))
+    return [base64.b64encode(t.get_secret_value()).decode() if reveal else _MASK for t in value]
+
+  @field_validator("templates", mode="before")
+  @classmethod
+  def _decode_templates(cls, value: object) -> object:
+    if isinstance(value, list | tuple):
+      return tuple(base64.b64decode(t, validate=True) if isinstance(t, str) else t for t in value)
+    return value
+
+
+class AfisPrintImage(TimeclockModel):
+  """`afis_print_images` row: a scan image an `AfisPrint` was built from; biometric."""
+
+  afis_print_id: UUID
+  position: int
+  image: SecretBytes
+  width: int
+  height: int
+  scan_id: UUID | None = None
+
+  @field_serializer("image", when_used="json")
+  def _serialize_image(self, value: SecretBytes, info: SerializationInfo) -> str:
+    return base64.b64encode(value.get_secret_value()).decode() if info.context and info.context.get("reveal_secrets") else _MASK
+
+  @field_validator("image", mode="before")
+  @classmethod
+  def _decode_image(cls, value: object) -> object:
     return base64.b64decode(value, validate=True) if isinstance(value, str) else value
 
 
