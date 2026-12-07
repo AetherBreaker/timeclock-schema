@@ -28,6 +28,8 @@ from timeclock_schema.enums import (
   EmployeeRole,
   Finger,
   FingerprintChangeAction,
+  FingerprintMatcher,
+  MatcherName,
   OvertimeEmailKind,
   PunchKind,
   RuleAction,
@@ -105,7 +107,11 @@ class Fingerprint(TimeclockModel):
 
 
 class FingerprintScan(TimeclockModel):
-  """`fingerprint_scans` row: one scan, with its best and next-best prints; `probe` and `image` are biometric."""
+  """`fingerprint_scans` row: one scan, with its best and next-best prints; `probe` and `image` are biometric.
+
+  `result` is the decision. `best_*`, `other_*`, `scores`, `margin` and `old_result` are the old matcher's; `afis_*` are
+  SourceAFIS's, null (`afis_scores` empty) where it didn't run. `decided_by` is null where neither answer was taken.
+  """
 
   id: UUID
   at: UtcDatetime
@@ -131,6 +137,21 @@ class FingerprintScan(TimeclockModel):
   image_height: int | None = None
   received_at: UtcDatetime | None = None
   db_login: str | None = None
+  old_result: ScanResult | None = None
+  afis_best_fingerprint_id: UUID | None = None
+  afis_best_employee_id: int | None = None
+  afis_best_finger: Finger | None = None
+  afis_best_score: float | None = None
+  afis_other_fingerprint_id: UUID | None = None
+  afis_other_employee_id: int | None = None
+  afis_other_finger: Finger | None = None
+  afis_other_score: float | None = None
+  afis_scores: dict[UUID, float] = Field(default_factory=dict)
+  """Every print's SourceAFIS score, by fingerprint id."""
+  afis_result: ScanResult | None = None
+  afis_ms: int | None = None
+  matcher_setting: FingerprintMatcher | None = None
+  decided_by: MatcherName | None = None
 
 
 class Punch(TimeclockModel):
@@ -323,6 +344,20 @@ class Settings(TimeclockModel):
   """Registration: how many of the other 4 kept presses each press must agree with."""
   registration_resemblance_bar: Annotated[int, Field(ge=0)] = 40
   """Registration: the score against another person's press at which a new press resembles it."""
+  fingerprint_matcher: FingerprintMatcher = FingerprintMatcher.OLD
+  """Which matcher decides a scan."""
+  afis_match_min_score: Annotated[float, Field(ge=0)] = 40.0
+  """The lowest SourceAFIS best score that counts as a match."""
+  afis_match_margin: Annotated[float, Field(ge=0)] = 0.0
+  """How far the best SourceAFIS score must beat the best of a different employee's to count as a match."""
+  afis_refine_wait_days: Annotated[int, Field(ge=0)] = 7
+  """Days after a print's enrolment before its SourceAFIS version may be rebuilt from scans."""
+  afis_refine_scans: Annotated[int, Field(ge=1)] = 5
+  """How many recent confirmed scans a rebuilt SourceAFIS version is made from."""
+  afis_refine_screen_bar: Annotated[float, Field(gt=0)] = 40.0
+  """The SourceAFIS score a scan needs against its print to be used in a rebuild."""
+  afis_refine_weekly: bool = False
+  """Whether the refine job also runs weekly, not only after the wait."""
 
   @model_validator(mode="after")
   def _check_detail_points(self) -> Self:

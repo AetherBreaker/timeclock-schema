@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Annotated, LiteralString, cast, get_args
-from uuid import uuid4
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 # Third party imports
@@ -1545,6 +1545,126 @@ def test_scan_log_names_prints_and_outcome(fresh_db: str):
   )
   assert (matched["margin"], matched["outcome"], matched["punch_kind"], matched["has_image"]) == (15, "punched", "clock_in", True)
   assert "image" not in matched and "probe" not in matched
+
+
+def test_afis_settings_defaults_and_checks(fresh_db: str):
+  with psycopg.connect(fresh_db, autocommit=True) as c:
+    assert c.execute(
+      "SELECT fingerprint_matcher, afis_match_min_score, afis_match_margin, afis_refine_wait_days, afis_refine_scans,"
+      " afis_refine_screen_bar, afis_refine_weekly FROM config.settings"
+    ).fetchone() == ("old", 40.0, 0.0, 7, 5, 40.0, False)
+    for update in (
+      "UPDATE config.settings SET afis_match_min_score = -1",
+      "UPDATE config.settings SET afis_match_margin = -1",
+      "UPDATE config.settings SET afis_refine_wait_days = -1",
+      "UPDATE config.settings SET afis_refine_scans = 0",
+      "UPDATE config.settings SET afis_refine_screen_bar = 0",
+    ):
+      with pytest.raises(errors.CheckViolation):
+        c.execute(cast("LiteralString", update))
+    with pytest.raises(errors.InvalidTextRepresentation):
+      c.execute("UPDATE config.settings SET fingerprint_matcher = 'new'")
+
+
+def test_clock_records_both_matchers_answers(fresh_db: str, clock_login: str):
+  with psycopg.connect(fresh_db, autocommit=True) as admin:
+    employee_id, other_id = _add_employee(admin), _add_employee(admin, "Bob", "34")
+    best_print, other_print = _add_print(admin, employee_id), _add_print(admin, other_id, "right_thumb")
+  scan_id = uuid4()
+  with psycopg.connect(clock_login, autocommit=True) as c:
+    c.execute(
+      "INSERT INTO fingerprint_scans (id, at, instance_id, result, margin, old_result, afis_best_fingerprint_id,"
+      " afis_best_employee_id, afis_best_finger, afis_best_score, afis_other_fingerprint_id, afis_other_employee_id,"
+      " afis_other_finger, afis_other_score, afis_scores, afis_result, afis_ms, matcher_setting, decided_by)"
+      " VALUES (%s, %s, '1', 'matched', 15, 'no_match', %s, %s, 'left_index', 41.5, %s, %s, 'right_thumb', 12.25,"
+      " %s::jsonb, 'matched', 37, 'sourceafis', 'sourceafis')",
+      (scan_id, T, best_print, employee_id, other_print, other_id, f'{{"{best_print}": 41.5}}'),
+    )
+  with psycopg.connect(fresh_db) as admin:
+    assert admin.execute(
+      "SELECT old_result, afis_best_fingerprint_id, afis_best_employee_id, afis_best_finger, afis_best_score,"
+      " afis_other_fingerprint_id, afis_other_employee_id, afis_other_finger, afis_other_score, afis_scores, afis_result,"
+      " afis_ms, matcher_setting, decided_by FROM fingerprint_scans WHERE id = %s",
+      (scan_id,),
+    ).fetchone() == (
+      "no_match",
+      UUID(best_print),
+      employee_id,
+      "left_index",
+      41.5,
+      UUID(other_print),
+      other_id,
+      "right_thumb",
+      12.25,
+      {best_print: 41.5},
+      "matched",
+      37,
+      "sourceafis",
+      "sourceafis",
+    )
+
+
+def test_scan_log_follows_the_deciding_matcher(fresh_db: str):
+  now = datetime.now(UTC)
+  with psycopg.connect(fresh_db, autocommit=True) as c:
+    a_id, b_id = _add_employee(c), _add_employee(c, "Bob", "34")
+    a_print, b_print = _add_print(c, a_id), _add_print(c, b_id, "right_thumb")
+    old_best = (
+      "best_fingerprint_id, best_employee_id, best_finger, best_score, other_fingerprint_id, other_employee_id,"
+      " other_finger, other_score"
+    )
+    afis_a = "afis_best_fingerprint_id, afis_best_employee_id, afis_best_finger, afis_best_score"
+    # (decided_by, matcher_setting, result, afis best score, old best score), oldest first
+    for minutes, decided_by, setting, result, afis_score, old_score in (
+      (1, "sourceafis", "sourceafis", "matched", 41.5, 50),
+      (2, "old", "sourceafis_any", "matched", 20.0, 50),
+      (3, None, "sourceafis", "too_weak", 12.0, None),
+      (4, None, None, "matched", None, 50),
+    ):
+      c.execute(
+        f"INSERT INTO fingerprint_scans (id, at, instance_id, result, margin, decided_by, matcher_setting, {old_best}, {afis_a})"
+        " VALUES (%s, %s, '1', %s, 15, %s, %s, %s, %s, 'right_thumb', %s, NULL, NULL, NULL, NULL, %s, %s, 'left_index', %s)",
+        (
+          uuid4(),
+          now + timedelta(minutes=minutes),
+          result,
+          decided_by,
+          setting,
+          b_print if old_score else None,
+          b_id if old_score else None,
+          old_score,
+          a_print if afis_score else None,
+          a_id if afis_score else None,
+          afis_score,
+        ),
+      )
+    c.execute("UPDATE fingerprint_scans SET afis_ms = 30, afis_scores = '{}', old_result = 'matched', afis_result = 'matched'")
+    cur = c.cursor(row_factory=dict_row)
+    rows = cur.execute("SELECT * FROM scan_log ORDER BY at").fetchall()
+  assert [r["employee_name"] for r in rows] == ["Ann Lee", "Bob Lee", "Ann Lee", "Bob Lee"]
+  assert [r["score"] for r in rows] == [41.5, 50, 12.0, 50]
+  assert [r["decided_by"] for r in rows] == ["sourceafis", "old", None, None]
+  for column in (
+    "decided_by",
+    "matcher_setting",
+    "old_result",
+    "old_employee_name",
+    "old_finger",
+    "old_score",
+    "afis_result",
+    "afis_employee_name",
+    "afis_finger",
+    "afis_score",
+    "afis_ms",
+    "afis_scores",
+  ):
+    assert column in rows[0]
+  assert [(r["old_employee_name"], r["afis_employee_name"]) for r in rows] == [
+    ("Bob Lee", "Ann Lee"),
+    ("Bob Lee", "Ann Lee"),
+    (None, "Ann Lee"),
+    ("Bob Lee", None),
+  ]
 
 
 _INSERT_SCAN_WITH_DATA = (

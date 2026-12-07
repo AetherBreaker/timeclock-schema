@@ -113,3 +113,20 @@ class ScanOutcome(StrEnum):
   TIMED_OUT = "timed_out"
   RESCANNED = "rescanned"
   OTHER = "other"
+
+
+class FingerprintMatcher(StrEnum):
+  """`fingerprint_matcher`: which matcher decides a scan."""
+
+  OLD = "old"
+  """libfprint's bozorth3."""
+  SOURCEAFIS = "sourceafis"
+  SOURCEAFIS_ANY = "sourceafis_any"
+  """SourceAFIS decides; a print it rejects can still match by the old matcher."""
+
+
+class MatcherName(StrEnum):
+  """`matcher_name`: the matcher whose answer a scan took."""
+
+  SOURCEAFIS = "sourceafis"
+  OLD = "old"
