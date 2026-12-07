@@ -90,6 +90,15 @@ class FingerprintChangeAction(StrEnum):
   ADD = "add"
   REPLACE = "replace"
   REMOVE = "remove"
+  REBUILD = "rebuild"
+  UNDO = "undo"
+
+
+class AfisPrintSource(StrEnum):
+  """`afis_print_source`: what a SourceAFIS print version was built from."""
+
+  REGISTRATION = "registration"
+  SCANS = "scans"
 
 
 class ScanResult(StrEnum):

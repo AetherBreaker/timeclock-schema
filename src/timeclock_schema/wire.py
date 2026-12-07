@@ -13,7 +13,15 @@ from timeclock_schema.models import Fingerprint, Punch
 NOTIFY_CHANNEL: Final = "timeclock"
 
 NotifyTable = Literal[
-  "employees", "groups", "fingerprints", "punches", "punch_corrections", "rules", "config.business_hours", "config.settings"
+  "employees",
+  "groups",
+  "fingerprints",
+  "punches",
+  "punch_corrections",
+  "rules",
+  "config.business_hours",
+  "config.settings",
+  "afis_prints",
 ]
 """The tables 0001 notifies on, which a clock mirrors. `Notification.table` accepts any name (see there)."""
 

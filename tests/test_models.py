@@ -12,6 +12,7 @@ from pydantic import ValidationError
 # First party imports
 from timeclock_schema.base import REVEAL
 from timeclock_schema.enums import (
+  AfisPrintSource,
   AutoClockOutFrequency,
   BypassReason,
   CorrectionAction,
@@ -25,6 +26,8 @@ from timeclock_schema.enums import (
   ScanResult,
 )
 from timeclock_schema.models import (
+  AfisPrint,
+  AfisPrintImage,
   AutoClockOutRun,
   BusinessHours,
   Employee,
@@ -366,3 +369,27 @@ def test_fingerprint_scan_afis_fields_round_trip():
   back = FingerprintScan.model_validate_json(scan.model_dump_json())
   assert back == scan
   assert all(isinstance(k, UUID) for k in back.afis_scores)
+
+
+def test_afis_print_and_image_round_trip_revealed():
+  print_id = uuid4()
+  p = AfisPrint.model_validate(
+    {
+      "id": print_id,
+      "fingerprint_id": uuid4(),
+      "templates": [b"\x00one", b"two"],
+      "source": "registration",
+      "active": True,
+      "built_at": T,
+      "instance_id": "1",
+    }
+  )
+  assert p.source is AfisPrintSource.REGISTRATION
+  assert "one" not in p.model_dump_json() and base64.b64encode(b"\x00one").decode() not in p.model_dump_json()
+  back = AfisPrint.model_validate_json(p.model_dump_json(context=REVEAL))
+  assert [t.get_secret_value() for t in back.templates] == [b"\x00one", b"two"]
+
+  img = AfisPrintImage.model_validate({"afis_print_id": print_id, "position": 0, "image": b"\x01\x02", "width": 384, "height": 290})
+  assert base64.b64encode(b"\x01\x02").decode() not in img.model_dump_json()
+  back_img = AfisPrintImage.model_validate_json(img.model_dump_json(context=REVEAL))
+  assert back_img.image.get_secret_value() == b"\x01\x02" and back_img.scan_id is None
