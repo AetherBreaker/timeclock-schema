@@ -2,7 +2,7 @@
 import base64
 from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
-from uuid import uuid4
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 # Third party imports
@@ -17,6 +17,8 @@ from timeclock_schema.enums import (
   CorrectionAction,
   EmployeeRole,
   Finger,
+  FingerprintMatcher,
+  MatcherName,
   PunchKind,
   RuleAction,
   ScanOutcome,
@@ -328,3 +330,39 @@ def test_settings_overtime_warning_minutes_bounds():
   with pytest.raises(ValidationError):
     Settings(weekly_hours_alert=Decimal(1), overtime_warning_minutes=60)
   Settings(weekly_hours_alert=Decimal(1), overtime_warning_minutes=59)
+
+
+def test_settings_afis_defaults():
+  s = Settings()
+  assert (s.fingerprint_matcher, s.afis_match_min_score, s.afis_match_margin) == (FingerprintMatcher.OLD, 40.0, 0.0)
+  assert (s.afis_refine_wait_days, s.afis_refine_scans, s.afis_refine_screen_bar, s.afis_refine_weekly) == (7, 5, 40.0, False)
+  with pytest.raises(ValidationError):
+    Settings(afis_refine_scans=0)
+
+
+def test_fingerprint_scan_afis_fields_round_trip():
+  best, other = uuid4(), uuid4()
+  scan = FingerprintScan(
+    id=uuid4(),
+    at=T,
+    instance_id="1",
+    result=ScanResult.MATCHED,
+    margin=15,
+    old_result=ScanResult.NO_MATCH,
+    afis_best_fingerprint_id=best,
+    afis_best_employee_id=1,
+    afis_best_finger=Finger.LEFT_INDEX,
+    afis_best_score=41.5,
+    afis_other_fingerprint_id=other,
+    afis_other_employee_id=2,
+    afis_other_finger=Finger.RIGHT_THUMB,
+    afis_other_score=12.25,
+    afis_scores={best: 41.5, other: 12.25},
+    afis_result=ScanResult.MATCHED,
+    afis_ms=37,
+    matcher_setting=FingerprintMatcher.SOURCEAFIS,
+    decided_by=MatcherName.SOURCEAFIS,
+  )
+  back = FingerprintScan.model_validate_json(scan.model_dump_json())
+  assert back == scan
+  assert all(isinstance(k, UUID) for k in back.afis_scores)
