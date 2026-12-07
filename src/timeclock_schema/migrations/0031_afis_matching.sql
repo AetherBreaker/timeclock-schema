@@ -2,16 +2,16 @@
 -- settings, both matchers' answers on every scan row, and a `scan_log` that follows whichever matcher decided. A clock's
 -- settings SELECT names its own columns, so it never sees the new ones until its app ships the matching side.
 
--- `old` is libfprint's bozorth3. `sourceafis` decides by SourceAFIS and falls back to nothing; `sourceafis_any` lets a
--- print that SourceAFIS rejects still match by the old matcher.
+-- `old` is libfprint's bozorth3. `sourceafis` decides by SourceAFIS, falling back to the old matcher's match only for a
+-- print without a SourceAFIS version; `sourceafis_any` falls back to it for any print.
 CREATE TYPE fingerprint_matcher AS ENUM ('old', 'sourceafis', 'sourceafis_any');
 -- Which matcher's answer a scan took.
 CREATE TYPE matcher_name AS ENUM ('sourceafis', 'old');
 
 -- afis_match_min_score and afis_match_margin are SourceAFIS's counterparts of fingerprint_match_min_score and
 -- fingerprint_match_margin (0024, 0011), which keep steering the old matcher. The refine settings steer the backend's job
--- that rebuilds a print's SourceAFIS version from recent scans: wait days after enrolment, scans used, the score a scan
--- needs to be used, and whether it also runs weekly.
+-- that rebuilds a print's SourceAFIS version from its own confirmed scans: how old a scan must be to qualify, scans used,
+-- the score at which another employee's scan rejects a candidate version, and whether a run is requested weekly.
 ALTER TABLE config.settings
   ADD COLUMN fingerprint_matcher    fingerprint_matcher NOT NULL DEFAULT 'old',
   ADD COLUMN afis_match_min_score   double precision NOT NULL DEFAULT 40 CHECK (afis_match_min_score >= 0),
