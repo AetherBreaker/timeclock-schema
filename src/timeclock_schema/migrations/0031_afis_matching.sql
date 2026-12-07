@@ -3,7 +3,7 @@
 -- settings SELECT names its own columns, so it never sees the new ones until its app ships the matching side.
 
 -- `old` is libfprint's bozorth3. `sourceafis` decides by SourceAFIS, falling back to the old matcher's match only for a
--- print without a SourceAFIS version; `sourceafis_any` falls back to it for any print.
+-- print without an active SourceAFIS version; `sourceafis_any` falls back to it for any print.
 CREATE TYPE fingerprint_matcher AS ENUM ('old', 'sourceafis', 'sourceafis_any');
 -- Which matcher's answer a scan took.
 CREATE TYPE matcher_name AS ENUM ('sourceafis', 'old');

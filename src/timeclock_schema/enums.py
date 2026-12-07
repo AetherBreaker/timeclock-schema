@@ -130,7 +130,7 @@ class FingerprintMatcher(StrEnum):
   OLD = "old"
   """libfprint's bozorth3."""
   SOURCEAFIS = "sourceafis"
-  """SourceAFIS decides; when it doesn't accept, the old matcher's match still counts for a print without a SourceAFIS version."""
+  """SourceAFIS decides; when it doesn't accept, the old matcher's match still counts for a print without an active SourceAFIS version."""
   SOURCEAFIS_ANY = "sourceafis_any"
   """As `sourceafis`, but the old matcher's match counts for any print."""
 
