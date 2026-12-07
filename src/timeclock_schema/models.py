@@ -398,13 +398,16 @@ class Settings(TimeclockModel):
   afis_match_margin: Annotated[float, Field(ge=0)] = 0.0
   """How far the best SourceAFIS score must beat the best of a different employee's to count as a match."""
   afis_refine_wait_days: Annotated[int, Field(ge=0)] = 7
-  """Days after a print's enrolment before its SourceAFIS version may be rebuilt from scans."""
+  """How many days old a confirmed scan must be before refinement may build a SourceAFIS version from it."""
   afis_refine_scans: Annotated[int, Field(ge=1)] = 5
   """How many recent confirmed scans a rebuilt SourceAFIS version is made from."""
   afis_refine_screen_bar: Annotated[float, Field(gt=0)] = 40.0
-  """The SourceAFIS score a scan needs against its print to be used in a rebuild."""
+  """Refinement's wrong-person screen: a candidate version is rejected when another employee's scan scores this or more on it.
+
+  Raising it loosens the screen.
+  """
   afis_refine_weekly: bool = False
-  """Whether the refine job also runs weekly, not only after the wait."""
+  """Whether a refine run is also requested weekly (Monday 03:00); runs are otherwise requested by hand."""
 
   @model_validator(mode="after")
   def _check_detail_points(self) -> Self:
