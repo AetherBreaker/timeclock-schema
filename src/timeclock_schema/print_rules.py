@@ -92,8 +92,10 @@ def press_failure(detail_points: int, off_centre: float, bars: Bars) -> Failure 
   """The checks a press needs no other press for: its distance from centre, then its detail-point count.
 
   Centre first, as `Failure` orders them: a touch at the edge is both off centre and short of detail, and centring fixes
-  both. A nan offset (no points) passes centring and fails as too few.
+  both. No points at all is too few whatever the bars (the offset is then nan, which no tolerance rejects).
   """
+  if detail_points == 0:
+    return Failure.TOO_FEW
   if off_centre > bars.centre_tolerance:
     return Failure.OFF_CENTRE
   if detail_points < bars.min_detail_points:
@@ -177,7 +179,7 @@ class Press[P]:
   vs_session: Mapping[int, float]  # agreement with each earlier press by press_id: the higher of both directions' scores
   vs_prints: Mapping[UUID, tuple[float, ...]]  # score against each template of each other person's print, by print id
   vs_scans: Mapping[UUID, float]  # best score against each other finger's confirmed scans, by print id
-  # The other prints it scores the resemblance bar against, with their measures and agreement: how a session learns them.
+  # An other finger's print is attached when a template or a scan of it reaches the resemblance bar: how a session learns it.
   resembled: Mapping[UUID, OtherPrint]
   payload: P = field(repr=False)  # R15: biometric capture data the rules never read
 
@@ -243,7 +245,10 @@ class Session[P]:
 
   @property
   def resembled(self) -> frozenset[UUID]:
-    """Every other finger some press scored the resemblance bar against, by a print or a scan: the registrant's finger may be identified as it."""
+    """Every other finger some press scored the resemblance bar against, by a print or a scan.
+
+    The registrant may be identified as it.
+    """
     bar = self._bars.resemblance_bar
     return frozenset(
       pid

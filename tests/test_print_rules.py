@@ -22,6 +22,7 @@ from timeclock_schema.print_rules import (
   TooSimilar,
   counting_pairs,
   disagreeing,
+  failing,
   off_centre,
   press_failure,
 )
@@ -505,3 +506,12 @@ def test_log_line_names_best_print_and_scan(caplog: pytest.LogCaptureFixture):
   with caplog.at_level(logging.INFO, logger="timeclock_schema.print_rules"):
     start(x).add(press(0))
   assert "best own None, best other print None, best other scan None" in caplog.records[0].getMessage()
+
+
+def test_empty_press_is_too_few_even_with_no_minimum():
+  none_needed = Bars.bozorth3(Settings(registration_min_detail_points=0))
+  assert press_failure(0, math.nan, none_needed) == Failure.TOO_FEW
+  empty = OtherPrint(
+    uuid4(), 99, Finger.RIGHT_INDEX, ((0, math.nan), shape(), shape()), ((-1, GOOD, GOOD), (GOOD, -1, GOOD), (GOOD, GOOD, -1))
+  )
+  assert failing(empty, none_needed) == {0}
