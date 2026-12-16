@@ -16,8 +16,8 @@ ALTER TABLE config.settings
 
 -- SourceAFIS templates of the confirmed punch scans, filled by the backend and mirrored by the clocks to screen a new
 -- registration against other people's recent scans. `id` is the scan's, which is what notify_change reads. No FK on
--- fingerprint_id (C12): a re-registered finger's scans keep screening. NULL template: SourceAFIS couldn't read the image,
--- recorded so it is never retried. The backend writes it; editors get nothing.
+-- fingerprint_id, as in fingerprint_scans: a re-registered finger's scans keep screening. NULL template: SourceAFIS
+-- couldn't read the image, recorded so it is never retried. The backend writes it; editors get nothing.
 CREATE TABLE afis_scan_templates (
   id             uuid PRIMARY KEY REFERENCES fingerprint_scans (id) ON DELETE CASCADE,
   fingerprint_id uuid NOT NULL,
