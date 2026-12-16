@@ -22,6 +22,7 @@ NotifyTable = Literal[
   "config.business_hours",
   "config.settings",
   "afis_prints",
+  "afis_scan_templates",
 ]
 """The tables 0001 notifies on, which a clock mirrors. `Notification.table` accepts any name (see there)."""
 

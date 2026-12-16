@@ -153,6 +153,28 @@ class AfisPrintImage(TimeclockModel):
     return base64.b64decode(value, validate=True) if isinstance(value, str) else value
 
 
+class AfisScanTemplate(TimeclockModel):
+  """`afis_scan_templates` row: a confirmed scan's SourceAFIS template; biometric. `template` is None where SourceAFIS couldn't read it."""
+
+  id: UUID
+  """The scan's id."""
+  fingerprint_id: UUID
+  employee_id: int
+  at: UtcDatetime
+  template: SecretBytes | None = None
+
+  @field_serializer("template", when_used="json")
+  def _serialize_template(self, value: SecretBytes | None, info: SerializationInfo) -> str | None:
+    if value is None:
+      return None
+    return base64.b64encode(value.get_secret_value()).decode() if info.context and info.context.get("reveal_secrets") else _MASK
+
+  @field_validator("template", mode="before")
+  @classmethod
+  def _decode_template(cls, value: object) -> object:
+    return base64.b64decode(value, validate=True) if isinstance(value, str) else value
+
+
 class FingerprintScan(TimeclockModel):
   """`fingerprint_scans` row: one scan, with its best and next-best prints; `probe` and `image` are biometric.
 
@@ -408,11 +430,33 @@ class Settings(TimeclockModel):
   """
   afis_refine_weekly: bool = False
   """Whether a refine run is also requested weekly (Monday 03:00); runs are otherwise requested by hand."""
+  afis_centre_tolerance: Annotated[int, Field(ge=0)] = 80
+  """SourceAFIS registration: how far in pixels a press's detail points' centroid may sit from the reader window's centre."""
+  afis_min_detail_points: Annotated[int, Field(ge=0)] = 15
+  """SourceAFIS registration: the fewest detail points a press may have."""
+  afis_max_detail_points: Annotated[int, Field(ge=0)] = 80
+  """SourceAFIS registration: the most detail points a press may have; at least the fewest."""
+  afis_agreement_bar: Annotated[float, Field(ge=0)] = 40.0
+  """SourceAFIS registration: the score against another press of the same registration at which a press agrees with it."""
+  afis_agreement_needed: Annotated[int, Field(ge=0, le=4)] = 1
+  """SourceAFIS registration: how many of the other 4 kept presses each press must agree with; fewer than `afis_refine_scans`."""
+  afis_resemblance_bar: Annotated[float, Field(ge=0)] = 35.0
+  """SourceAFIS registration: the score against another person's confirmed scan at which a new press resembles it."""
+  afis_resemblance_days: Annotated[int, Field(ge=0)] = 28
+  """SourceAFIS registration: how many days back another person's confirmed scans are screened against."""
 
   @model_validator(mode="after")
   def _check_detail_points(self) -> Self:
     if self.registration_max_detail_points < self.registration_min_detail_points:
       raise ValueError("registration_max_detail_points must be at least registration_min_detail_points")
+    if self.afis_max_detail_points < self.afis_min_detail_points:
+      raise ValueError("afis_max_detail_points must be at least afis_min_detail_points")
+    return self
+
+  @model_validator(mode="after")
+  def _check_agreement_needed(self) -> Self:
+    if self.afis_agreement_needed >= self.afis_refine_scans:
+      raise ValueError("afis_agreement_needed must be less than afis_refine_scans")
     return self
 
   @model_validator(mode="after")

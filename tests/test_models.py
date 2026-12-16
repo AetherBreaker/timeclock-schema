@@ -28,6 +28,7 @@ from timeclock_schema.enums import (
 from timeclock_schema.models import (
   AfisPrint,
   AfisPrintImage,
+  AfisScanTemplate,
   AutoClockOutRun,
   BusinessHours,
   Employee,
@@ -265,6 +266,29 @@ def test_settings_registration_defaults():
   ) == (20, 120, 100, 41, 1, 40)
 
 
+def test_settings_afis_rule_defaults():
+  s = Settings()
+  assert (
+    s.afis_centre_tolerance,
+    s.afis_min_detail_points,
+    s.afis_max_detail_points,
+    s.afis_agreement_bar,
+    s.afis_agreement_needed,
+    s.afis_resemblance_bar,
+    s.afis_resemblance_days,
+  ) == (80, 15, 80, 40.0, 1, 35.0, 28)
+
+
+def test_afis_scan_template_masks_template():
+  data = {"id": uuid4(), "fingerprint_id": uuid4(), "employee_id": 1, "at": T, "template": b"\x01\x02"}
+  t = AfisScanTemplate.model_validate(data)
+  assert "x01" not in repr(t)
+  assert base64.b64encode(b"\x01\x02").decode() not in t.model_dump_json()
+  back = AfisScanTemplate.model_validate_json(t.model_dump_json(context=REVEAL))
+  assert back.template is not None and back.template.get_secret_value() == b"\x01\x02"
+  assert AfisScanTemplate.model_validate({**data, "template": None}).template is None
+
+
 def test_settings_have_no_rescan_cap():
   # A registration never gives up (owner, 2026-11-17): the cap on disagreeing presses is gone.
   assert "registration_disagreement_retries" not in Settings.model_fields
@@ -280,6 +304,11 @@ def test_settings_have_no_rescan_cap():
     {"registration_agreement_needed": -1},
     {"registration_agreement_needed": 5},
     {"registration_resemblance_bar": -1},
+    {"afis_min_detail_points": 50, "afis_max_detail_points": 49},
+    {"afis_agreement_needed": 5},
+    {"afis_agreement_needed": 3, "afis_refine_scans": 3},
+    {"afis_resemblance_days": -1},
+    {"afis_centre_tolerance": -1},
   ],
 )
 def test_settings_registration_bounds(values: dict[str, int]):

@@ -32,6 +32,7 @@ from timeclock_schema.migrations import load_migrations
 from timeclock_schema.models import (
   EMAIL_PATTERN,
   PHONE_PATTERN,
+  AfisScanTemplate,
   AutoClockOutRun,
   BusinessHours,
   Edit,
@@ -1034,6 +1035,9 @@ def test_every_table_loads_into_its_model(fresh_db: str, make_editor: Callable[.
     ).fetchone()
     assert row is not None
     c.execute("INSERT INTO backend.overtime_email_copies (email_id, address) VALUES (%s, 'ann@example.com')", (row[0],))
+    scan_id = uuid4()
+    c.execute(_INSERT_SCAN_WITH_DATA, (scan_id, T))
+    c.execute(_INSERT_TEMPLATE, (scan_id, uuid4(), employee_id, T))
     tables: list[tuple[LiteralString, type[TimeclockModel]]] = [
       ("groups", Group),
       ("employees", Employee),
@@ -1056,6 +1060,7 @@ def test_every_table_loads_into_its_model(fresh_db: str, make_editor: Callable[.
       ("backend.group_manager_emails", GroupManagerEmail),
       ("backend.overtime_emails", OvertimeEmail),
       ("backend.overtime_email_copies", OvertimeEmailCopy),
+      ("afis_scan_templates", AfisScanTemplate),
     ]
     with c.cursor(row_factory=dict_row) as cur:
       loaded = {table: [model.model_validate(row) for row in cur.execute(f"SELECT * FROM {table}")] for table, model in tables}
@@ -1081,6 +1086,7 @@ def test_every_table_loads_into_its_model(fresh_db: str, make_editor: Callable[.
     "backend.group_manager_emails": 1,
     "backend.overtime_emails": 1,
     "backend.overtime_email_copies": 1,
+    "afis_scan_templates": 1,
   }
   email = loaded["backend.overtime_emails"][0]
   assert isinstance(email, OvertimeEmail)
@@ -1564,6 +1570,79 @@ def test_afis_settings_defaults_and_checks(fresh_db: str):
         c.execute(cast("LiteralString", update))
     with pytest.raises(errors.InvalidTextRepresentation):
       c.execute("UPDATE config.settings SET fingerprint_matcher = 'new'")
+
+
+def test_afis_rule_settings_defaults_and_checks(fresh_db: str):
+  with psycopg.connect(fresh_db, autocommit=True) as c:
+    assert c.execute(
+      "SELECT afis_centre_tolerance, afis_min_detail_points, afis_max_detail_points, afis_agreement_bar, afis_agreement_needed,"
+      " afis_resemblance_bar, afis_resemblance_days FROM config.settings"
+    ).fetchone() == (80, 15, 80, 40.0, 1, 35.0, 28)
+    for update in (
+      "UPDATE config.settings SET afis_max_detail_points = 14",
+      "UPDATE config.settings SET afis_agreement_needed = 5",
+      "UPDATE config.settings SET afis_agreement_needed = afis_refine_scans",
+      "UPDATE config.settings SET afis_resemblance_days = -1",
+    ):
+      with pytest.raises(errors.CheckViolation):
+        c.execute(cast("LiteralString", update))
+
+
+_INSERT_TEMPLATE = "INSERT INTO afis_scan_templates (id, fingerprint_id, employee_id, at, template) VALUES (%s, %s, %s, %s, 'tpl')"
+
+
+def test_clock_reads_scan_templates_only(fresh_db: str, clock_login: str):
+  scan_id = uuid4()
+  with psycopg.connect(fresh_db, autocommit=True) as admin:
+    employee_id = _add_employee(admin)
+    admin.execute(_INSERT_SCAN_WITH_DATA, (scan_id, datetime.now(UTC)))
+    admin.execute(_INSERT_TEMPLATE, (scan_id, uuid4(), employee_id, datetime.now(UTC)))
+  with psycopg.connect(clock_login, autocommit=True) as c:
+    assert c.execute("SELECT count(*) FROM afis_scan_templates").fetchone() == (1,)
+    with pytest.raises(errors.InsufficientPrivilege):
+      c.execute(_INSERT_TEMPLATE, (uuid4(), uuid4(), employee_id, datetime.now(UTC)))
+    with pytest.raises(errors.InsufficientPrivilege):
+      c.execute("DELETE FROM afis_scan_templates")
+
+
+def test_prune_deletes_old_scan_templates(fresh_db: str, clock_login: str):
+  now, old, recent = datetime.now(UTC), uuid4(), uuid4()
+  with psycopg.connect(fresh_db, autocommit=True) as admin:
+    employee_id = _add_employee(admin)
+    for scan_id, age in ((old, 30), (recent, 1)):
+      admin.execute(_INSERT_SCAN_WITH_DATA, (scan_id, now))
+      admin.execute(_INSERT_TEMPLATE, (scan_id, uuid4(), employee_id, now - timedelta(days=age)))
+  with psycopg.connect(clock_login, autocommit=True) as c:
+    c.execute(_INSERT_SCAN_WITH_DATA, (uuid4(), now))
+  with psycopg.connect(fresh_db) as admin:
+    assert admin.execute("SELECT id FROM afis_scan_templates").fetchall() == [(recent,)]
+
+
+def test_scan_template_goes_with_its_scan(fresh_db: str):
+  scan_id = uuid4()
+  with psycopg.connect(fresh_db, autocommit=True) as c:
+    employee_id = _add_employee(c)
+    c.execute(_INSERT_SCAN_WITH_DATA, (scan_id, T))
+    c.execute(_INSERT_TEMPLATE, (scan_id, uuid4(), employee_id, T))
+    c.execute("DELETE FROM fingerprint_scans WHERE id = %s", (scan_id,))
+    assert c.execute("SELECT count(*) FROM afis_scan_templates").fetchone() == (0,)
+
+
+def test_refine_runs_need_fingers(fresh_db: str):
+  with psycopg.connect(fresh_db, autocommit=True) as c:
+    for insert in (
+      "INSERT INTO backend.afis_refine_runs DEFAULT VALUES",
+      "INSERT INTO backend.afis_refine_runs (fingerprint_ids) VALUES ('{}')",
+    ):
+      with pytest.raises(errors.CheckViolation):
+        c.execute(cast("LiteralString", insert))
+    with pytest.raises(errors.CheckViolation):
+      c.execute("INSERT INTO backend.afis_refine_runs (requested_by, fingerprint_ids) VALUES ('weekly', %s)", ([uuid4()],))
+    c.execute("INSERT INTO backend.afis_refine_runs (fingerprint_ids) VALUES (%s)", ([uuid4()],))
+    assert c.execute(
+      "SELECT conname, convalidated FROM pg_constraint WHERE conname IN ('afis_refine_runs_fingers', 'afis_refine_runs_owner')"
+      " ORDER BY conname"
+    ).fetchall() == [("afis_refine_runs_fingers", False), ("afis_refine_runs_owner", False)]
 
 
 def test_clock_records_both_matchers_answers(fresh_db: str, clock_login: str):
@@ -2413,10 +2492,10 @@ def test_afis_undo_is_owner_only(fresh_db: str, clock_login: str):
 def test_afis_refine_runs_ping(fresh_db: str):
   with psycopg.connect(fresh_db, autocommit=True) as listener, psycopg.connect(fresh_db, autocommit=True) as c:
     listener.execute("LISTEN afis_refine_runs")
-    row = c.execute("INSERT INTO backend.afis_refine_runs DEFAULT VALUES RETURNING id").fetchone()
+    row = c.execute("INSERT INTO backend.afis_refine_runs (fingerprint_ids) VALUES (%s) RETURNING id", ([uuid4()],)).fetchone()
     assert row is not None
     payloads = [n.payload for n in listener.notifies(timeout=5, stop_after=1)]
     assert payloads == [str(row[0])]
     assert c.execute("SELECT status, requested_by FROM backend.afis_refine_runs").fetchone() == ("pending", "owner")
     with pytest.raises(errors.CheckViolation):
-      c.execute("INSERT INTO backend.afis_refine_runs (status) VALUES ('nope')")
+      c.execute("INSERT INTO backend.afis_refine_runs (status, fingerprint_ids) VALUES ('nope', %s)", ([uuid4()],))
