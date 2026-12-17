@@ -367,7 +367,8 @@ def test_settings_overtime_warning_minutes_bounds():
 def test_settings_afis_defaults():
   s = Settings()
   assert (s.fingerprint_matcher, s.afis_match_min_score, s.afis_match_margin) == (FingerprintMatcher.OLD, 40.0, 0.0)
-  assert (s.afis_refine_wait_days, s.afis_refine_scans, s.afis_refine_screen_bar, s.afis_refine_weekly) == (7, 5, 40.0, False)
+  assert (s.afis_refine_wait_days, s.afis_refine_scans, s.afis_refine_screen_bar) == (7, 5, 40.0)
+  assert "afis_refine_weekly" not in Settings.model_fields
   with pytest.raises(ValidationError):
     Settings(afis_refine_scans=0)
 
