@@ -1462,6 +1462,19 @@ def test_settings_have_no_rescan_cap(fresh_db: str):
   assert "registration_disagreement_retries" not in columns
 
 
+def test_settings_have_no_weekly_refine(fresh_db: str):
+  # 0035: refinement runs only for named fingers (owner, 2026-12-15), so the weekly request's column is gone.
+  with psycopg.connect(fresh_db, autocommit=True) as c:
+    columns = {
+      r[0]
+      for r in c.execute(
+        "SELECT column_name FROM information_schema.columns WHERE table_schema = 'config' AND table_name = 'settings'"
+      )
+    }
+  assert "afis_refine_screen_bar" in columns
+  assert "afis_refine_weekly" not in columns
+
+
 def test_settings_default_the_registration_bars(fresh_db: str):
   with psycopg.connect(fresh_db, autocommit=True) as c:
     row = c.execute(
@@ -1557,8 +1570,8 @@ def test_afis_settings_defaults_and_checks(fresh_db: str):
   with psycopg.connect(fresh_db, autocommit=True) as c:
     assert c.execute(
       "SELECT fingerprint_matcher, afis_match_min_score, afis_match_margin, afis_refine_wait_days, afis_refine_scans,"
-      " afis_refine_screen_bar, afis_refine_weekly FROM config.settings"
-    ).fetchone() == ("old", 40.0, 0.0, 7, 5, 40.0, False)
+      " afis_refine_screen_bar FROM config.settings"
+    ).fetchone() == ("old", 40.0, 0.0, 7, 5, 40.0)
     for update in (
       "UPDATE config.settings SET afis_match_min_score = -1",
       "UPDATE config.settings SET afis_match_margin = -1",

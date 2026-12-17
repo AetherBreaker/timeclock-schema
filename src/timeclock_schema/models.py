@@ -428,8 +428,6 @@ class Settings(TimeclockModel):
 
   Raising it loosens the screen.
   """
-  afis_refine_weekly: bool = False
-  """Whether a refine run is also requested weekly (Monday 03:00); runs are otherwise requested by hand."""
   afis_centre_tolerance: Annotated[int, Field(ge=0)] = 80
   """SourceAFIS registration: how far in pixels a press's detail points' centroid may sit from the reader window's centre."""
   afis_min_detail_points: Annotated[int, Field(ge=0)] = 15
